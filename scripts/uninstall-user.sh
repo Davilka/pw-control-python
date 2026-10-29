@@ -66,7 +66,7 @@ if [ "$ASSUME_YES" -eq 0 ]; then
         exit 1
     fi
     echo "Будут удалены:"
-    echo "  - systemd user service pw-midi-volume"
+    echo "  - устаревший systemd user service (если остался)"
     echo "  - приложение и виртуальное окружение: $PREFIX"
     echo "  - ярлыки в $BIN_HOME"
     echo "  - desktop entry, иконка и autostart entry"
@@ -88,15 +88,14 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     esac
 fi
 
-echo "==> Останавливаю и отключаю сервис"
+echo "==> Останавливаю устаревший сервис (если был установлен)"
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now pw-midi-volume.service >/dev/null 2>&1 || true
     systemctl --user reset-failed pw-midi-volume.service >/dev/null 2>&1 || true
 fi
 
-# Stop a GUI or a manually started daemon that is still using this venv.
-# The pattern is tied to our private venv path, so unrelated processes are
-# not affected.
+# Stop a running GUI that is still using this venv. The pattern is tied to
+# our private venv path, so unrelated processes are not affected.
 if command -v pgrep >/dev/null 2>&1; then
     pids="$(pgrep -f -- "$VENV/bin/pw-midi-volume" 2>/dev/null || true)"
     if [ -n "$pids" ]; then
@@ -114,7 +113,7 @@ if command -v pgrep >/dev/null 2>&1; then
     fi
 fi
 
-echo "==> Удаляю systemd user unit"
+echo "==> Удаляю устаревший systemd user unit"
 rm -f "$SERVICE_FILE"
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -165,9 +164,6 @@ fi
 cat <<EOF
 
 Удаление завершено.
-
-Проверить, что сервис удалён:
-    systemctl --user status pw-midi-volume.service
 
 Если GUI запускался автоматически, запись autostart также удалена.
 Исходный код проекта остался в:

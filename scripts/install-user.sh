@@ -3,7 +3,7 @@
 # Install pw-midi-volume for the current user without root privileges.
 # The Python package is installed into a private virtual environment under
 # ~/.local/share/pw-midi-volume, launchers are symlinked into ~/.local/bin,
-# and a systemd user unit plus a desktop entry are installed.
+# and both a desktop entry and a tray autostart entry are installed.
 #
 set -euo pipefail
 
@@ -36,6 +36,14 @@ mkdir -p "$BIN_HOME"
 ln -sfn "$VENV/bin/pw-midi-volume" "$BIN_HOME/pw-midi-volume"
 ln -sfn "$VENV/bin/pw-midi-volume-gui" "$BIN_HOME/pw-midi-volume-gui"
 
+echo "==> Migrating from the old background service"
+LEGACY_SERVICE="$CONFIG_HOME/systemd/user/pw-midi-volume.service"
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now pw-midi-volume.service >/dev/null 2>&1 || true
+    systemctl --user reset-failed pw-midi-volume.service >/dev/null 2>&1 || true
+fi
+rm -f "$LEGACY_SERVICE"
+
 echo "==> Installing icon and desktop entry"
 install -Dm644 \
     "$ROOT/src/pw_midi_volume/assets/pw-midi-volume.svg" \
@@ -46,15 +54,15 @@ sed "s|^Exec=.*|Exec=$BIN_HOME/pw-midi-volume-gui|" \
     > "$DATA_HOME/applications/pw-midi-volume-gui.desktop"
 chmod 644 "$DATA_HOME/applications/pw-midi-volume-gui.desktop"
 
-echo "==> Installing systemd user unit"
-mkdir -p "$CONFIG_HOME/systemd/user"
-sed "s|^ExecStart=.*|ExecStart=$BIN_HOME/pw-midi-volume daemon|" \
-    "$ROOT/contrib/pw-midi-volume.service" \
-    > "$CONFIG_HOME/systemd/user/pw-midi-volume.service"
-chmod 644 "$CONFIG_HOME/systemd/user/pw-midi-volume.service"
+echo "==> Installing tray autostart entry"
+mkdir -p "$CONFIG_HOME/autostart"
+sed "s|^Exec=.*|Exec=$BIN_HOME/pw-midi-volume-gui --minimized|" \
+    "$ROOT/contrib/pw-midi-volume-gui-autostart.desktop" \
+    > "$CONFIG_HOME/autostart/pw-midi-volume-gui.desktop"
+chmod 644 "$CONFIG_HOME/autostart/pw-midi-volume-gui.desktop"
 
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user daemon-reload || true
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true
@@ -67,23 +75,17 @@ cat <<EOF
 
 Installation complete.
 
-Start the background service:
-    systemctl --user enable --now pw-midi-volume.service
+The GUI is now the only application and controls volume while it is running.
+It has been added to autostart in the system tray.
 
-Open the configuration GUI:
+Start it now:
     pw-midi-volume-gui
 
-Optional: start the GUI automatically in the tray at login:
-    mkdir -p "\$HOME/.config/autostart"
-    sed "s|^Exec=.*|Exec=$BIN_HOME/pw-midi-volume-gui --minimized|" \\
-        "$ROOT/contrib/pw-midi-volume-gui-autostart.desktop" \\
-        > "\$HOME/.config/autostart/pw-midi-volume-gui.desktop"
+Disable autostart later by removing:
+    $CONFIG_HOME/autostart/pw-midi-volume-gui.desktop
 
 Configuration file:
     $CONFIG_HOME/pw-midi-volume/config.yaml
-
-Service logs:
-    journalctl --user -u pw-midi-volume -f
 
 Uninstall (keeps the YAML configuration):
     "$ROOT/scripts/uninstall-user.sh"

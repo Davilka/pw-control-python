@@ -18,7 +18,13 @@ from pw_midi_volume.config import (
     MidiConfig,
 )
 from pw_midi_volume.engine import BindingDispatcher, SinkWorker
-from pw_midi_volume.midi import describe_midi_message, parse_cc, port_matches
+from pw_midi_volume.midi import (
+    describe_midi_message,
+    filter_input_ports,
+    midi_port_details,
+    parse_cc,
+    port_matches,
+)
 from pw_midi_volume.pipewire import PipeWireError
 
 
@@ -384,6 +390,33 @@ class MidiParserTests(unittest.TestCase):
         self.assertTrue(port_matches(None, "Anything"))
         self.assertTrue(port_matches("launch", "Launch Control MIDI 1"))
         self.assertFalse(port_matches("launch", "Other"))
+
+    def test_filter_own_midi_clients(self) -> None:
+        ports = [
+            "Midi Through:Midi Through Port-0 14:0",
+            "pw-midi-volume:pw-midi-volume 134:0",
+            "PW-MIDI-VOLUME:pw-midi-volume 135:0",
+            "pw-midi-volume-probe:pw-midi-volume-probe 136:0",
+            "SMC-Mixer:SMC-Mixer Bluetooth 130:0",
+        ]
+        self.assertEqual(
+            filter_input_ports(ports),
+            [
+                "Midi Through:Midi Through Port-0 14:0",
+                "SMC-Mixer:SMC-Mixer Bluetooth 130:0",
+            ],
+        )
+
+    def test_midi_port_details(self) -> None:
+        self.assertEqual(
+            midi_port_details("SMC-Mixer:SMC-Mixer Bluetooth 130:0"),
+            ("SMC-Mixer:SMC-Mixer Bluetooth", "130:0"),
+        )
+        self.assertEqual(
+            midi_port_details("Midi Through:Midi Through Port-0 14:0"),
+            ("Midi Through:Midi Through Port-0", "14:0"),
+        )
+        self.assertEqual(midi_port_details("Virtual Port"), ("Virtual Port", None))
 
     def test_describe_midi_message(self) -> None:
         self.assertEqual(describe_midi_message([0xB0, 7, 64]), "ch 01  CC 7 = 64")

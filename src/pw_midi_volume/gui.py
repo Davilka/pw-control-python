@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import sys
 from datetime import datetime
@@ -10,7 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QLockFile, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -74,21 +75,25 @@ from .config import (
     load_config,
     save_config,
 )
+from .engine import BindingDispatcher, SinkWorker
 from .i18n import (
     LocaleManager,
     Translator,
     load_language_preference,
     save_language_preference,
 )
+from .media import MediaController, MediaWorker
 from .midi import (
     MidiEvent,
     MidiEventStream,
     MidiUnavailable,
     describe_midi_message,
     list_input_ports,
+    midi_port_details,
     parse_cc,
+    port_matches,
 )
-from .pipewire import PipeWireError, Sink, list_sinks
+from .pipewire import PipeWireController, PipeWireError, Sink, list_sinks
 
 LOG = logging.getLogger(__name__)
 
@@ -260,6 +265,26 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._suspend_dirty = False
 
+        self._engine_config = AppConfig()
+        self._config_digest: bytes | None = None
+        self._external_change_notified = False
+        self._config_read_error_notified = False
+
+        self._pipewire_controller = PipeWireController()
+        self._sink_worker = SinkWorker(self._pipewire_controller)
+        self._media_controller = MediaController()
+        self._media_worker = MediaWorker(
+            self._media_controller,
+            lambda: self._engine_config,
+        )
+        self._dispatcher = BindingDispatcher(
+            lambda: self._engine_config,
+            self._sink_worker.submit_volume,
+            self._sink_worker.submit_mute,
+            self._sink_worker.submit_mute_toggle,
+            self._media_worker.submit,
+        )
+
         self._midi_stream: MidiEventStream | None = None
         self._midi_monitor_ports: list[str] = []
         self._midi_ports: list[str] = []
@@ -272,6 +297,7 @@ class MainWindow(QMainWindow):
         self._learn_button: QPushButton | None = None
         self._tray_hint_shown = False
         self._force_quit = False
+        self._shutdown_done = False
         self._shortcuts: list[QShortcut] = []
 
         self.setWindowTitle(self._t("window.title"))
@@ -282,6 +308,10 @@ class MainWindow(QMainWindow):
         self._midi_poll_timer = QTimer(self)
         self._midi_poll_timer.setInterval(50)
         self._midi_poll_timer.timeout.connect(self._poll_midi)
+
+        self._config_poll_timer = QTimer(self)
+        self._config_poll_timer.setInterval(500)
+        self._config_poll_timer.timeout.connect(self._poll_config_file)
 
         self._learn_timeout_timer = QTimer(self)
         self._learn_timeout_timer.setSingleShot(True)
@@ -294,8 +324,11 @@ class MainWindow(QMainWindow):
         self._refresh_sinks(notify=False)
         self._refresh_midi_ports(notify=False)
         self._load_config(initial=True)
+        self._sink_worker.start()
+        self._media_worker.start()
         self._start_midi_monitor()
         self._midi_poll_timer.start()
+        self._config_poll_timer.start()
         self.statusBar().showMessage(
             self._t("status.startup", path=self.config_path),
             8000,
@@ -364,7 +397,7 @@ class MainWindow(QMainWindow):
             self._refresh_languages_button.setToolTip(
                 self._t("tooltip.refresh_languages")
             )
-            self._subtitle_label.setText(self._t("app.subtitle"))
+            self._subtitle_label.setText(self._t("app.subtitle_app"))
             self._midi_input_label.setText(self._t("midi.input_label"))
             self._refresh_midi_button.setText(self._t("button.refresh_midi"))
             self._refresh_midi_button.setToolTip(self._t("tooltip.refresh_midi"))
@@ -541,7 +574,7 @@ class MainWindow(QMainWindow):
         self._refresh_languages_button.clicked.connect(self._refresh_languages)
         header_row.addWidget(self._refresh_languages_button)
 
-        self._subtitle_label = QLabel(self._t("app.subtitle"))
+        self._subtitle_label = QLabel(self._t("app.subtitle_app"))
         self._subtitle_label.setWordWrap(True)
 
         config_label = QLabel(str(self.config_path))
@@ -804,7 +837,18 @@ class MainWindow(QMainWindow):
         event.accept()
 
     # -------------------------------------------------------------- config
-    def _load_config(self, *, initial: bool = False) -> bool:
+    def _config_digest_from_disk(self) -> bytes | None:
+        try:
+            return hashlib.sha256(self.config_path.read_bytes()).digest()
+        except OSError:
+            return None
+
+    def _load_config(
+        self,
+        *,
+        initial: bool = False,
+        watcher: bool = False,
+    ) -> bool:
         try:
             ensure_config(self.config_path)
             config = load_config(self.config_path)
@@ -816,6 +860,12 @@ class MainWindow(QMainWindow):
                     self._t("dialog.config_error.initial", error=exc),
                 )
                 config = AppConfig()
+            elif watcher:
+                self.statusBar().showMessage(
+                    self._t("status.config_reload_error", error=exc),
+                    8000,
+                )
+                return False
             else:
                 QMessageBox.critical(
                     self,
@@ -825,6 +875,10 @@ class MainWindow(QMainWindow):
                 return False
 
         self._config = config
+        self._engine_config = config
+        self._config_digest = self._config_digest_from_disk()
+        self._external_change_notified = False
+        self._config_read_error_notified = False
         self._suspend_dirty = True
         try:
             self._set_midi_filter(config.midi.port)
@@ -840,6 +894,38 @@ class MainWindow(QMainWindow):
             self._t("status.loaded", count=len(config.bindings)), 4000
         )
         return True
+
+    def _poll_config_file(self) -> None:
+        try:
+            raw = self.config_path.read_bytes()
+        except OSError:
+            if not self._config_read_error_notified:
+                self.statusBar().showMessage(
+                    self._t("status.config_file_missing", path=self.config_path),
+                    8000,
+                )
+                self._config_read_error_notified = True
+            return
+
+        self._config_read_error_notified = False
+        digest = hashlib.sha256(raw).digest()
+        if digest == self._config_digest:
+            return
+
+        if self._dirty:
+            if not self._external_change_notified:
+                self.statusBar().showMessage(
+                    self._t("status.external_change_unsaved"),
+                    10000,
+                )
+                self._external_change_notified = True
+            return
+
+        self._config_digest = digest
+        if self._load_config(initial=False, watcher=True):
+            self._refresh_sinks(notify=False)
+            self._refresh_midi_ports(notify=False)
+            self.statusBar().showMessage(self._t("status.external_reload"), 5000)
 
     def _reload_config(self) -> None:
         if self._learn_row is not None:
@@ -882,9 +968,13 @@ class MainWindow(QMainWindow):
             return False
 
         self._config = config
+        self._engine_config = config
+        self._config_digest = self._config_digest_from_disk()
+        self._external_change_notified = False
+        self._config_read_error_notified = False
         self._dirty = False
         self._update_title()
-        self._notify(self._t("status.saved"))
+        self._notify(self._t("status.saved_applied"))
         return True
 
     def _collect_config(self) -> AppConfig:
@@ -971,7 +1061,13 @@ class MainWindow(QMainWindow):
 
     def _update_title(self) -> None:
         marker = " *" if self._dirty else ""
-        self.setWindowTitle(f"{self._t('window.title')}{marker}")
+        port = self._midi_combo.currentData()
+        if isinstance(port, str) and port:
+            interface, port_id = midi_port_details(port)
+            suffix = f"{interface} [{port_id}]" if port_id else interface
+        else:
+            suffix = self._t("midi.all_inputs")
+        self.setWindowTitle(f"{self._t('window.title')} — {suffix}{marker}")
 
     def _mark_dirty(self, *_args: Any) -> None:
         if self._suspend_dirty or self._dirty:
@@ -1101,12 +1197,13 @@ class MainWindow(QMainWindow):
             self._midi_combo.blockSignals(False)
             self._suspend_dirty = False
 
+        self._update_title()
         if notify:
             self.statusBar().showMessage(
                 self._t("status.scan_midi", count=len(ports)), 4000
             )
 
-        if notify or self._midi_stream is not None:
+        if notify and self._midi_stream is None:
             self._start_midi_monitor()
 
     def _set_midi_filter(self, port: str | None) -> None:
@@ -1125,9 +1222,9 @@ class MainWindow(QMainWindow):
         if self._suspend_dirty:
             return
         self._mark_dirty()
+        self._update_title()
         if self._learn_row is not None:
             self._cancel_learn()
-        self._start_midi_monitor()
         port = self._midi_combo.currentData()
         source = port if isinstance(port, str) and port else self._t("midi.source_all")
         self.statusBar().showMessage(self._t("status.midi_input", source=source), 3000)
@@ -1139,9 +1236,7 @@ class MainWindow(QMainWindow):
         self._stop_midi_monitor()
         self._midi_monitor_error = None
 
-        port = self._midi_combo.currentData()
-        port_filter = port if isinstance(port, str) and port else None
-        stream = MidiEventStream(port_filter)
+        stream = MidiEventStream(self._engine_config.midi.port)
         try:
             stream.start()
         except MidiUnavailable as exc:
@@ -1227,7 +1322,20 @@ class MainWindow(QMainWindow):
             self._handle_midi_event(event)
 
     def _handle_midi_event(self, event: MidiEvent) -> None:
-        if not self._midi_log_paused:
+        parsed = parse_cc(event.message)
+
+        # The engine sees every MIDI input and applies the input filter from the
+        # active saved configuration. The monitor/learn filter is a UI setting
+        # and must not affect volume control.
+        if parsed is not None:
+            channel, cc, value = parsed
+            self._dispatcher.on_cc(event.port, channel, cc, value)
+
+        port = self._midi_combo.currentData()
+        monitor_filter = port if isinstance(port, str) and port else None
+        visible = port_matches(monitor_filter, event.port)
+
+        if visible and not self._midi_log_paused:
             timestamp = datetime.fromtimestamp(event.timestamp).strftime("%H:%M:%S.%f")[
                 :-3
             ]
@@ -1235,10 +1343,8 @@ class MainWindow(QMainWindow):
                 f"{timestamp}  {event.port}  {describe_midi_message(event.message)}"
             )
 
-        if self._learn_row is not None:
-            parsed = parse_cc(event.message)
-            if parsed is not None:
-                self._complete_learn(event, parsed)
+        if visible and self._learn_row is not None and parsed is not None:
+            self._complete_learn(event, parsed)
 
     def _complete_learn(
         self,
@@ -1517,11 +1623,17 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------- misc
     def shutdown(self) -> None:
-        """Stop timers and close MIDI ports before exiting."""
+        """Stop timers, MIDI input and background workers before exiting."""
 
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         self._midi_poll_timer.stop()
+        self._config_poll_timer.stop()
         self._stop_learn()
         self._stop_midi_monitor()
+        self._media_worker.stop()
+        self._sink_worker.stop()
 
     def _notify(self, message: str) -> None:
         self.statusBar().showMessage(message, 8000)
@@ -1603,11 +1715,22 @@ def main(argv: list[str] | None = None) -> int:
     icon = app_icon()
     app.setWindowIcon(icon)
 
+    config_path = args.config.expanduser()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(config_path.parent / ".pw-midi-volume.lock"))
+    if not lock.tryLock(100):
+        QMessageBox.warning(
+            None,
+            "pw-midi-volume",
+            "pw-midi-volume is already running.",
+        )
+        return 1
+
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
     if tray_available:
         app.setQuitOnLastWindowClosed(False)
 
-    window = MainWindow(args.config)
+    window = MainWindow(config_path)
     app.aboutToQuit.connect(window.shutdown)
     if args.minimized and window.tray_available:
         window.start_hidden()

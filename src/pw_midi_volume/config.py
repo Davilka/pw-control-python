@@ -57,8 +57,8 @@ DEFAULT_MUTE_MODE = MUTE_MODE_PRESS
 DEFAULT_CONFIG_TEXT = """\
 # pw-midi-volume configuration
 #
-# Changes to this file are picked up automatically by the daemon (about 0.5 s).
-# You can also send SIGHUP to the daemon to force a reload.
+# Changes to this file are picked up automatically by the running application
+# (about 0.5 s). The GUI also applies saved changes immediately.
 #
 # Examples:
 #
@@ -401,7 +401,7 @@ def dump_config(config: AppConfig) -> str:
     )
     header = (
         "# pw-midi-volume configuration\n"
-        "# The daemon watches this file and reloads it automatically.\n"
+        "# The running application watches this file and reloads it automatically.\n"
         "# Sink bindings are addressed by PipeWire node.name; multimedia "
         "bindings use MPRIS.\n\n"
     )

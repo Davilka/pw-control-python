@@ -10,21 +10,20 @@
 Control **PipeWire sink volume and mute**, and manage multimedia players over
 **MPRIS**, from a MIDI controller.
 
-The project contains two applications:
+The project is a single PySide6 application. It listens to MIDI CC messages,
+changes sink volume and mute state through `wpctl`, controls MPRIS media
+players, and provides the settings window and system tray icon. The application
+must be running to control volume; closing the window to the tray keeps it
+running.
 
-* `pw-midi-volume` — background daemon. It listens for MIDI CC messages, changes
-  sink volume and mute state through `wpctl`, and controls MPRIS media players.
-  It can run as a systemd user service.
-* `pw-midi-volume-gui` — PySide6 settings application for binding MIDI CC
-  controls to sinks and multimedia actions. It supports a system tray icon and
-  saves everything to the same YAML file.
-
-The daemon watches the YAML file and reloads it automatically (poll interval
-0.5 s), and also supports `SIGHUP`. If the file temporarily contains an error,
-the last valid configuration remains active.
+The application watches its YAML file and reloads external changes
+automatically (poll interval 0.5 s). Saving from the GUI applies the new
+configuration immediately. If the file temporarily contains an error, the last
+valid configuration remains active.
 
 ### Features
 
+* Single application: no daemon and no systemd service are required.
 * Absolute MIDI Control Change messages (CC 0–127).
 * Binding actions: volume, Mute/Unmute by CC level, and mute toggle.
 * Multimedia over MPRIS: Play/Pause, Play, Pause, Stop, next/previous track,
@@ -40,7 +39,7 @@ the last valid configuration remains active.
 * Built-in MIDI monitor for incoming CC, Note On/Off, Program Change, Pitch Bend
   and other messages, with timestamp, port and channel.
 * Multilingual GUI with a language selector; English and Russian are included.
-* Application icon, desktop entry and systemd user unit.
+* Application icon, desktop entry and tray autostart entry.
 
 ### Requirements
 
@@ -60,18 +59,27 @@ pw-dump >/dev/null
 ### Quick installation
 
 The script creates a private virtual environment and installs the package,
-icon, desktop entry and systemd user unit:
+icon, desktop entry and a tray autostart entry:
 
 ```bash
 ./scripts/install-user.sh
-systemctl --user enable --now pw-midi-volume.service
 pw-midi-volume-gui
 ```
 
 No root access is required. By default, files are installed under `~/.local`
-and `~/.config`.
+and `~/.config`. If an old `pw-midi-volume.service` exists, the installer stops
+and removes it.
 
 #### Start the GUI in the tray at login
+
+The installer adds the GUI to autostart automatically. To disable autostart,
+remove:
+
+```text
+~/.config/autostart/pw-midi-volume-gui.desktop
+```
+
+To create the autostart entry manually:
 
 ```bash
 mkdir -p ~/.config/autostart
@@ -80,11 +88,12 @@ sed "s|^Exec=.*|Exec=$HOME/.local/bin/pw-midi-volume-gui --minimized|" \
     > ~/.config/autostart/pw-midi-volume-gui.desktop
 ```
 
+
 ### Uninstallation
 
-The uninstall script stops the service and running processes, then removes the
-virtual environment, launchers, systemd unit, desktop entry, icon and autostart
-entry. The YAML configuration is preserved by default.
+The uninstall script stops the running GUI (and removes a legacy systemd unit
+if one exists), then removes the virtual environment, launchers, desktop entry,
+icon and autostart entry. The YAML configuration is preserved by default.
 
 ```bash
 # remove the application, keep the configuration
@@ -113,20 +122,11 @@ pip install -e '.[gui]'
 pw-midi-volume check
 pw-midi-volume midi-ports
 pw-midi-volume sinks
-pw-midi-volume daemon
+pw-midi-volume-gui
 ```
 
-Run the daemon in the background:
-
-```bash
-systemctl --user enable --now pw-midi-volume.service
-journalctl --user -u pw-midi-volume -f
-```
-
-For a manual installation, update `ExecStart` in
-`contrib/pw-midi-volume.service` to the absolute path of `pw-midi-volume`, copy
-the unit to `~/.config/systemd/user/`, and run
-`systemctl --user daemon-reload`.
+The GUI is the runtime: it listens to MIDI and applies volume, mute and
+multimedia actions while it is running.
 
 ### Configuration
 
@@ -136,8 +136,8 @@ Default configuration file:
 ~/.config/pw-midi-volume/config.yaml
 ```
 
-It is created automatically on the first daemon or GUI start. Use `--config` on
-either application to override the path.
+It is created automatically on the first application start. Use `--config` on
+either command to override the path.
 
 Example:
 
@@ -296,18 +296,14 @@ Multimedia buttons are treated as one press: repeated 127 messages within about
 
 #### Live reload
 
-The daemon checks the file every 0.5 seconds. A reload can also be forced with
-`SIGHUP`:
+The application checks the file every 0.5 seconds. Saving from the GUI applies
+the new configuration immediately. External changes are reloaded if the editor
+has no unsaved changes; if there are unsaved changes, the GUI reports the
+conflict instead of overwriting them.
 
-```bash
-systemctl --user reload pw-midi-volume.service
-# or
-kill -HUP "$(pgrep -f 'pw-midi-volume daemon')"
-```
-
-The GUI writes YAML atomically, so the daemon never sees a partially written
-file. If the YAML is invalid, the daemon logs an error to the journal and keeps
-the previous working bindings. Saving from the GUI canonicalizes the file, so
+The GUI writes YAML atomically, so partially written files are never observed.
+If the YAML is invalid, the application reports the error and keeps the last
+working configuration. Saving from the GUI canonicalizes the file, so
 hand-written comments are not preserved.
 
 ### GUI
@@ -316,10 +312,14 @@ hand-written comments are not preserved.
 pw-midi-volume-gui
 # start hidden in the tray
 pw-midi-volume-gui --minimized
+
+# the main command also opens the GUI
+pw-midi-volume
 ```
 
-The GUI can:
+The GUI is the complete runtime and can:
 
+* run the MIDI engine, volume/mute worker and MPRIS worker while it is running;
 * show available PipeWire sinks and MIDI inputs;
 * add and remove bindings;
 * select a sink or enter its `node.name` manually;
@@ -337,6 +337,11 @@ The GUI can:
 * pause and clear the log without interrupting MIDI Learn;
 * switch the interface language from a drop-down list built from files in the
   `locales` folder next to the configuration file.
+
+The window title shows the selected MIDI interface and its ALSA `client:port`
+id, for example `SMC-Mixer:SMC-Mixer Bluetooth [130:0]`. The application filters
+out its own ALSA sequencer clients, so scans do not create an endless chain of
+duplicate `pw-midi-volume` devices.
 
 The tray and window icon is bundled. If the Qt SVG plugin is unavailable, the
 GUI draws a fallback icon programmatically.
@@ -415,26 +420,10 @@ Rules:
 * When the application is upgraded, new keys are added automatically to the
   installed `en.yaml` and `ru.yaml`; existing translations are preserved.
 
-### systemd user service
-
-Ready-to-use unit: [`contrib/pw-midi-volume.service`](contrib/pw-midi-volume.service).
-
-```bash
-cp contrib/pw-midi-volume.service ~/.config/systemd/user/
-# update ExecStart to an absolute path if necessary
-systemctl --user daemon-reload
-systemctl --user enable --now pw-midi-volume.service
-systemctl --user status pw-midi-volume.service
-journalctl --user -u pw-midi-volume -f
-```
-
-The service runs in the user session and has access to the user's PipeWire and
-MIDI devices. Root access is not required and not recommended.
-
 ### Diagnostics
 
 ```bash
-# validate YAML without starting the daemon
+# validate YAML without starting the GUI
 pw-midi-volume check
 
 # list sinks with PipeWire IDs
@@ -443,23 +432,23 @@ pw-midi-volume sinks
 # list MIDI inputs
 pw-midi-volume midi-ports
 
-# verbose daemon log
-pw-midi-volume --log-level DEBUG daemon
-journalctl --user -u pw-midi-volume -f
+# verbose GUI/runtime log
+pw-midi-volume-gui --log-level DEBUG
 ```
 
 Common causes:
 
 * **`python-rtmidi is not available`** — the dependency is missing, or ALSA
   development headers were unavailable while building. Install
-  `python-rtmidi` in the same environment as the daemon.
+  `python-rtmidi` in the same environment as the GUI.
 * **MIDI port is not visible** — check `pw-midi-volume midi-ports` and
-  `aconnect -l`. The daemon listens to all ports, but `midi.port` can filter
-  out the needed one.
+  `aconnect -l`. The application listens to all ports, but `midi.port` can
+  filter out the needed one.
 * **Sink not found** — check `pw-midi-volume sinks`; the configuration must use
   the `node.name`, not the device description.
-* **Volume does not change** — check `wpctl status`, the user's PipeWire
-  permissions, and the log with `--log-level DEBUG`.
+* **Volume does not change** — make sure the GUI is running (including in the
+  tray), then check `wpctl status`, the user's PipeWire permissions, and the
+  log with `--log-level DEBUG`.
 * **Multimedia actions do not work** — check that `gdbus` is installed and that
   an MPRIS player is visible in `busctl --user list`.
 
@@ -482,17 +471,18 @@ src/pw_midi_volume/
   i18n.py         locale discovery, translations, GUI language selection
   engine.py       CC routing, volume/mute queue
   media.py        MPRIS players, Play/Pause/Next/Seek actions
-  daemon.py       service main loop and SIGHUP
-  gui.py          PySide6 GUI, system tray, language selection
+  gui.py          PySide6 GUI and MIDI/volume runtime
   locales/        bundled English and Russian locales
   cli.py          CLI
-contrib/          systemd unit and desktop entries
+contrib/          desktop and autostart entries
 scripts/          per-user installation and uninstallation
 tests/            unit tests
 ```
 
 ### Limitations
 
+* The GUI must be running (including minimized in the tray); there is no
+  background service.
 * Controls overall sink volume and mute (all channels), not individual channels.
 * Absolute CC only; relative encoders are not supported.
 * Multimedia uses MPRIS and requires `gdbus`; not every player supports relative
@@ -506,15 +496,13 @@ tests/            unit tests
 
 Управление громкостью и mute-состоянием **PipeWire sinks**, а также мультимедиа-плеером по MPRIS с MIDI-контроллера.
 
-Проект состоит из двух приложений:
+Приложение одно — GUI на PySide6. Оно слушает MIDI CC, меняет громкость и mute sink через `wpctl`, управляет MPRIS-плеерами, содержит окно настроек и значок в системном трее. Приложение должно быть запущено, чтобы управлять громкостью; закрытие окна в трей оставляет его работающим.
 
-* `pw-midi-volume` — фоновый демон. Слушает MIDI CC, меняет громкость и включает/выключает mute выбранных sink через `wpctl`, а также управляет мультимедиа-плеером через MPRIS. Может работать как systemd user service.
-* `pw-midi-volume-gui` — GUI на PySide6 для настройки привязок MIDI CC к sink и мультимедиа-действиям. Умеет работать в системном трее и сохраняет всё в тот же YAML-файл.
-
-Демон автоматически перечитывает YAML при изменении (интервал проверки — 0,5 секунды) и по `SIGHUP`. Если в файле временно оказалась ошибка, продолжает работать с последней корректной конфигурацией.
+Приложение автоматически перечитывает YAML при внешнем изменении (интервал проверки — 0,5 секунды). Сохранение из GUI применяет новую конфигурацию сразу. Если в файле временно оказалась ошибка, продолжает работать с последней корректной конфигурацией.
 
 ### Возможности
 
+* Одно приложение: отдельный демон и systemd-служба больше не нужны.
 * Абсолютные MIDI Control Change (CC 0–127).
 * Действия привязки: громкость, Mute/Unmute по уровню CC, переключение mute кнопкой.
 * Управление мультимедиа через MPRIS: Play/Pause, Play, Pause, Stop, следующий/предыдущий трек, перемотка назад/вперёд.
@@ -530,7 +518,7 @@ tests/            unit tests
   и другие сообщения с временем, портом и каналом.
 * Многоязычный интерфейс с выбором языка в окне настроек; English и Русский
   входят в поставку.
-* Готовая иконка приложения, desktop entry и systemd user unit.
+* Готовая иконка приложения, desktop entry и запись автозапуска в трее.
 
 ### Требования
 
@@ -550,18 +538,27 @@ pw-dump >/dev/null
 ### Быстрая установка
 
 Скрипт создаёт отдельное виртуальное окружение, устанавливает пакет, иконку,
-.desktop-файл и systemd user unit:
+.desktop-файл и запись автозапуска GUI в трее:
 
 ```bash
 ./scripts/install-user.sh
-systemctl --user enable --now pw-midi-volume.service
 pw-midi-volume-gui
 ```
 
 Скрипт не требует root. По умолчанию всё ставится в `~/.local` и
-`~/.config`.
+`~/.config`. Если остался старый `pw-midi-volume.service`, установщик
+останавливает и удаляет его.
 
 #### Автозапуск GUI в трее
+
+Установщик добавляет GUI в автозапуск автоматически. Чтобы отключить
+автозапуск, удалите:
+
+```text
+~/.config/autostart/pw-midi-volume-gui.desktop
+```
+
+Создать запись автозапуска вручную:
 
 ```bash
 mkdir -p ~/.config/autostart
@@ -572,9 +569,9 @@ sed "s|^Exec=.*|Exec=$HOME/.local/bin/pw-midi-volume-gui --minimized|" \
 
 ### Удаление
 
-Скрипт удаления останавливает сервис и запущенные процессы, удаляет
-виртуальное окружение, ярлыки, systemd unit, desktop entry, иконку и запись
-автозапуска. YAML-конфигурация по умолчанию сохраняется.
+Скрипт удаления останавливает запущенный GUI (и удаляет устаревший systemd
+unit, если он остался), затем удаляет виртуальное окружение, ярлыки, desktop
+entry, иконку и запись автозапуска. YAML-конфигурация по умолчанию сохраняется.
 
 ```bash
 # удалить приложение, оставить конфигурацию
@@ -603,19 +600,11 @@ pip install -e '.[gui]'
 pw-midi-volume check
 pw-midi-volume midi-ports
 pw-midi-volume sinks
-pw-midi-volume daemon
+pw-midi-volume-gui
 ```
 
-Для запуска демона в фоне:
-
-```bash
-systemctl --user enable --now pw-midi-volume.service
-journalctl --user -u pw-midi-volume -f
-```
-
-При ручной установке поправьте `ExecStart` в `contrib/pw-midi-volume.service`
-на абсолютный путь к `pw-midi-volume`, затем скопируйте unit в
-`~/.config/systemd/user/` и выполните `systemctl --user daemon-reload`.
+GUI — это и есть рабочее приложение: пока оно запущено, оно слушает MIDI и
+применяет громкость, mute и мультимедиа-действия.
 
 ### Конфигурация
 
@@ -791,19 +780,15 @@ gdbus call --session --dest org.freedesktop.DBus \
 
 #### Горячая перезагрузка
 
-Демон проверяет файл каждые 0,5 секунды. Дополнительно можно отправить
-`SIGHUP`:
+Приложение проверяет файл каждые 0,5 секунды. Сохранение из GUI применяет
+новую конфигурацию сразу. Внешние изменения перечитываются, если в редакторе
+нет несохранённых изменений; при наличии несохранённых данных GUI сообщает о
+конфликте и не перезаписывает их.
 
-```bash
-systemctl --user reload pw-midi-volume.service
-# или
-kill -HUP "$(pgrep -f 'pw-midi-volume daemon')"
-```
-
-GUI сохраняет YAML атомарно, поэтому демон никогда не увидит частично
-записанный файл. Если YAML некорректен, демон пишет ошибку в journal и
-сохраняет предыдущие рабочие привязки. При сохранении из GUI файл приводится
-к каноническому виду, поэтому ручные комментарии в нём не сохраняются.
+GUI сохраняет YAML атомарно, поэтому частично записанный файл не читается. Если
+YAML некорректен, приложение сообщает об ошибке и сохраняет предыдущие рабочие
+привязки. При сохранении из GUI файл приводится к каноническому виду, поэтому
+ручные комментарии в нём не сохраняются.
 
 ### GUI
 
@@ -811,11 +796,15 @@ GUI сохраняет YAML атомарно, поэтому демон нико
 pw-midi-volume-gui
 # запустить сразу скрытым в трее
 pw-midi-volume-gui --minimized
+
+# основная команда также открывает GUI
+pw-midi-volume
 ```
 
-Что умеет GUI:
+GUI — это полноценная рабочая среда и умеет:
 
-* Показывать список доступных PipeWire sinks и MIDI-входов.
+* запускать MIDI-движок, обработку громкости/mute и MPRIS, пока приложение работает;
+* показывать список доступных PipeWire sinks и MIDI-входов.
 * Добавлять и удалять привязки.
 * Выбирать sink (или ввести `node.name` вручную).
 * Выбирать действие: громкость, mute по уровню CC, один из трёх режимов
@@ -832,6 +821,11 @@ pw-midi-volume-gui --minimized
 * Приостанавливать и очищать лог, не прерывая MIDI Learn.
 * Переключать язык интерфейса через выпадающий список. Список строится по
   файлам в папке `locales` рядом с конфигом.
+
+В заголовке окна отображаются имя выбранного MIDI-интерфейса и его ALSA id
+`client:port`, например `SMC-Mixer:SMC-Mixer Bluetooth [130:0]`. Приложение
+отфильтровывает собственные ALSA-клиенты, поэтому сканирование не создаёт
+бесконечную цепочку дубликатов устройств `pw-midi-volume`.
 
 Иконка трея и окна встроена в пакет. Если SVG-плагин Qt недоступен, GUI
 рисует запасную иконку программно.
@@ -911,22 +905,6 @@ strings:
 * При обновлении приложения новые ключи автоматически добавляются в
   установленные `en.yaml` и `ru.yaml`; существующие переводы сохраняются.
 
-### systemd user service
-
-Готовый unit: [`contrib/pw-midi-volume.service`](contrib/pw-midi-volume.service).
-
-```bash
-cp contrib/pw-midi-volume.service ~/.config/systemd/user/
-# при необходимости исправьте ExecStart на абсолютный путь
-systemctl --user daemon-reload
-systemctl --user enable --now pw-midi-volume.service
-systemctl --user status pw-midi-volume.service
-journalctl --user -u pw-midi-volume -f
-```
-
-Служба запускается в пользовательской сессии и имеет доступ к PipeWire и
-MIDI-устройствам пользователя. Root не нужен и не рекомендуется.
-
 ### Диагностика
 
 ```bash
@@ -939,23 +917,23 @@ pw-midi-volume sinks
 # Список MIDI-входов
 pw-midi-volume midi-ports
 
-# Подробный лог демона
-pw-midi-volume --log-level DEBUG daemon
-journalctl --user -u pw-midi-volume -f
+# Подробный лог GUI/рабочей среды
+pw-midi-volume-gui --log-level DEBUG
 ```
 
 Частые причины:
 
 * **`python-rtmidi is not available`** — не установлена зависимость или
   отсутствуют ALSA-заголовки при сборке. Установите `python-rtmidi` в то же
-  окружение, где запущен демон.
+  окружение, где запущен GUI.
 * **MIDI-порт не виден** — проверьте `pw-midi-volume midi-ports` и
-  `aconnect -l`. Демон слушает все порты, но фильтр `midi.port` может
+  `aconnect -l`. Приложение слушает все порты, но фильтр `midi.port` может
   исключать нужный.
 * **Sink не найден** — проверьте `pw-midi-volume sinks`; в конфиге должен быть
   именно `node.name`, а не описание устройства.
-* **Громкость не меняется** — проверьте `wpctl status`, права пользователя на
-  PipeWire и лог с `--log-level DEBUG`.
+* **Громкость не меняется** — убедитесь, что GUI запущен (в том числе в трее),
+  затем проверьте `wpctl status`, права пользователя на PipeWire и лог с
+  `--log-level DEBUG`.
 
 ### Тесты
 
@@ -976,17 +954,17 @@ src/pw_midi_volume/
   i18n.py         поиск локалей, переводы, выбор языка GUI
   engine.py       маршрутизация CC, очередь громкости и mute
   media.py        MPRIS-плееры, действия Play/Pause/Next/Seek
-  daemon.py       основной цикл сервиса и SIGHUP
-  gui.py          PySide6 GUI + system tray + выбор языка
+  gui.py          PySide6 GUI, MIDI-движок и управление громкостью
   locales/        встроенные English и Русский
   cli.py          CLI
-contrib/          systemd unit и desktop entries
+contrib/          desktop и autostart entries
 scripts/          установка и удаление для пользователя
 tests/            unit-тесты
 ```
 
 ### Ограничения
 
+* GUI должен быть запущен (в том числе свёрнут в трей); фоновой службы больше нет.
 * Управляется общая громкость и mute sink (все каналы), а не отдельные каналы.
 * Используются абсолютные CC; relative-энкодеры не поддерживаются.
 * Мультимедиа работает через MPRIS и требует `gdbus`; не все плееры

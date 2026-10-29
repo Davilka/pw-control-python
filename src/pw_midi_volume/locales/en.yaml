@@ -6,8 +6,6 @@ language: en
 name: English
 strings:
   window.title: pw-midi-volume — MIDI Settings
-  app.subtitle: PipeWire sink volume and mute via MIDI Control Change. Changes are saved to YAML and picked up by the daemon
-    automatically. Incoming MIDI messages are shown below.
   language.label: 'Language:'
   tooltip.refresh_languages: Rescan locale files in the locales folder
   midi.input_label: 'MIDI input:'
@@ -68,7 +66,6 @@ strings:
   tooltip.binding_enabled: Binding is active
   status.startup: 'Select a MIDI input and bindings. Settings file: {path}'
   status.loaded: 'Loaded bindings: {count}'
-  status.saved: Settings saved. The daemon will reload the file automatically.
   status.config_reloaded: Configuration reloaded
   status.scan_sinks: 'Found PipeWire sinks: {count}'
   status.scan_midi: 'Found MIDI inputs: {count}'
@@ -117,3 +114,10 @@ strings:
   action.media_rewind: 'Media: Rewind'
   action.media_fast_forward: 'Media: Fast forward'
   tooltip.not_used_for_multimedia: Not used for multimedia actions.
+  app.subtitle_app: PipeWire sink volume and mute via MIDI Control Change. Changes are saved to YAML and applied immediately.
+    Incoming MIDI messages are shown below.
+  status.saved_applied: Settings saved and applied.
+  status.external_reload: Configuration changed on disk and was reloaded.
+  status.external_change_unsaved: Configuration changed on disk. Save or reload to apply it.
+  status.config_file_missing: 'Configuration file is unavailable: {path}'
+  status.config_reload_error: 'Cannot reload configuration: {error}'

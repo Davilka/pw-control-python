@@ -6,8 +6,6 @@ language: ru
 name: Русский
 strings:
   window.title: pw-midi-volume — MIDI-настройки
-  app.subtitle: Громкость и mute audio-sink по MIDI Control Change. Изменения сохраняются в YAML и подхватываются демоном
-    автоматически. Входящие MIDI-сообщения видны внизу.
   language.label: 'Язык:'
   tooltip.refresh_languages: Перечитать файлы локализаций в папке locales
   midi.input_label: 'MIDI-вход:'
@@ -69,7 +67,6 @@ strings:
   tooltip.binding_enabled: Привязка активна
   status.startup: 'Выберите MIDI-вход и привязки. Файл настроек: {path}'
   status.loaded: 'Загружено привязок: {count}'
-  status.saved: Настройки сохранены. Демон перечитает файл автоматически.
   status.config_reloaded: Конфигурация перечитана
   status.scan_sinks: 'Найдено PipeWire sinks: {count}'
   status.scan_midi: 'Найдено MIDI-входов: {count}'
@@ -118,3 +115,10 @@ strings:
   action.media_rewind: 'Медиа: Перемотка назад'
   action.media_fast_forward: 'Медиа: Перемотка вперёд'
   tooltip.not_used_for_multimedia: Не используется для мультимедиа-действий.
+  app.subtitle_app: Громкость и mute audio-sink по MIDI Control Change. Изменения сохраняются в YAML и применяются сразу.
+    Входящие MIDI-сообщения видны внизу.
+  status.saved_applied: Настройки сохранены и применены.
+  status.external_reload: Конфигурация изменена на диске и перечитана.
+  status.external_change_unsaved: Конфигурация изменена на диске. Сохраните или перечитайте её.
+  status.config_file_missing: 'Файл конфигурации недоступен: {path}'
+  status.config_reload_error: 'Не удалось перечитать конфигурацию: {error}'

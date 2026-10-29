@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -15,6 +16,39 @@ LOG = logging.getLogger(__name__)
 
 class MidiUnavailable(RuntimeError):
     """Raised when python-rtmidi or the MIDI subsystem is unavailable."""
+
+
+# Each RTMidi input becomes a visible ALSA sequencer client. Opening those
+# clients again would create an endless chain of pw-midi-volume devices.
+_INTERNAL_PORT_PREFIXES = (
+    "pw-midi-volume:",
+    "pw-midi-volume-probe:",
+)
+
+
+def filter_input_ports(ports: Sequence[str]) -> list[str]:
+    """Remove this application's own ALSA sequencer clients."""
+
+    return [
+        name
+        for name in ports
+        if not any(
+            name.casefold().startswith(prefix) for prefix in _INTERNAL_PORT_PREFIXES
+        )
+    ]
+
+
+def midi_port_details(port_name: str) -> tuple[str, str | None]:
+    """Split an ALSA port name into its interface name and client:port id.
+
+    Example: ``SMC-Mixer:SMC-Mixer Bluetooth 130:0`` becomes
+    ``("SMC-Mixer:SMC-Mixer Bluetooth", "130:0")``.
+    """
+
+    match = re.match(r"^(?P<name>.*?)\s+(?P<client>\d+):(?P<port>\d+)$", port_name)
+    if match:
+        return match.group("name"), f"{match.group('client')}:{match.group('port')}"
+    return port_name, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +152,7 @@ def list_input_ports() -> list[str]:
     probe = None
     try:
         probe = rtmidi.MidiIn(name="pw-midi-volume-probe")
-        return list(probe.get_ports())
+        return filter_input_ports(probe.get_ports())
     except MidiUnavailable:
         raise
     except Exception as exc:  # rtmidi raises backend-specific exception types
@@ -153,8 +187,8 @@ class MidiInputManager:
     """Open all MIDI inputs and keep them in sync with device hot-plug events.
 
     One ALSA sequencer client is created per physical port. Multiple clients
-    (for example this daemon and the GUI MIDI monitor) may subscribe to
-    the same controller at the same time.
+    (for example an instance of the application and another MIDI monitor) may
+    subscribe to the same controller at the same time.
     """
 
     def __init__(
@@ -162,11 +196,17 @@ class MidiInputManager:
         on_cc: Callable[[str, int, int, int], None] | None = None,
         *,
         on_message: Callable[[str, tuple[int, ...]], None] | None = None,
+        port_filter: str | None = None,
     ) -> None:
         if on_cc is None and on_message is None:
             raise ValueError("on_cc or on_message callback is required")
         self._on_cc = on_cc
         self._on_message = on_message
+        # Local patch: only open the configured input(s) instead of every MIDI
+        # port in the system. Opening one ALSA sequencer client per port made
+        # PipeWire's Midi-Bridge grow dozens of "pw-midi-volume" nodes/links on
+        # every device reconnect.
+        self._port_filter = port_filter
         self._rtmidi: Any | None = None
         self._probe: Any | None = None
         self._opened: dict[tuple[str, int], _OpenPort] = {}
@@ -209,11 +249,22 @@ class MidiInputManager:
             if self._probe is None:
                 return
             try:
-                ports = list(self._probe.get_ports())
+                ports = filter_input_ports(self._probe.get_ports())
             except Exception as exc:
                 raise MidiUnavailable(f"cannot enumerate MIDI inputs: {exc}") from exc
 
             desired = self._desired_ports(ports)
+            # Local patch: only open the configured input(s). Keep the indices
+            # from the original port list, because rtmidi's open_port() takes
+            # the system-wide index, not an index into the filtered list.
+            if self._port_filter:
+                wanted = midi_port_details(self._port_filter)[0]
+                if wanted:
+                    desired = {
+                        key: index
+                        for key, index in desired.items()
+                        if wanted.casefold() in key[0].casefold()
+                    }
 
             for key, entry in list(self._opened.items()):
                 if key not in desired or desired[key] != entry.index:
@@ -303,7 +354,9 @@ class MidiEventStream:
     def start(self) -> None:
         if self._manager is not None:
             return
-        manager = MidiInputManager(on_message=self._on_message)
+        manager = MidiInputManager(
+            on_message=self._on_message, port_filter=self._port_filter
+        )
         try:
             manager.start()
         except Exception:

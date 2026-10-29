@@ -1,4 +1,4 @@
-"""Command line interface for the pw-midi-volume daemon and helpers."""
+"""Command line interface for the pw-midi-volume GUI and helpers."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from .config import (
     default_config_path,
     load_config,
 )
-from .daemon import run_daemon
 from .midi import MidiUnavailable, list_input_ports
 from .pipewire import PipeWireError, list_sinks
 
@@ -26,8 +25,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pw-midi-volume",
         description=(
-            "Control PipeWire sink volumes with MIDI CC controllers. "
-            "Run without a command to start the daemon."
+            "PipeWire MIDI volume, mute and multimedia controller. "
+            "Run without a command to open the settings GUI."
         ),
     )
     parser.add_argument(
@@ -40,14 +39,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--log-level",
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
         default="INFO",
-        help="logging verbosity (default: %(default)s)",
+        help="GUI/CLI logging verbosity (default: %(default)s)",
     )
     parser.add_argument(
-        "--poll-interval",
-        type=float,
-        default=0.5,
-        metavar="SECONDS",
-        help="configuration polling interval (default: %(default)s)",
+        "--minimized",
+        action="store_true",
+        help="start the GUI hidden in the system tray",
     )
     parser.add_argument(
         "--version",
@@ -57,9 +54,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "command",
         nargs="?",
-        choices=("daemon", "check", "sinks", "midi-ports"),
-        default="daemon",
-        help="action to perform (default: daemon)",
+        choices=("gui", "check", "sinks", "midi-ports"),
+        default="gui",
+        help="action to perform (default: gui)",
     )
     return parser
 
@@ -85,7 +82,7 @@ def _print_config(path: Path) -> int:
             action = "mute (CC >= 64)"
         elif binding.action == ACTION_MUTE_TOGGLE:
             action = f"mute toggle ({binding.mute_mode})"
-        else:  # pragma: no cover - config validation prevents this
+        else:
             action = binding.action
         target = "" if binding.action in MEDIA_ACTIONS else f" -> {binding.sink}"
         print(
@@ -142,16 +139,19 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
     )
-    log = logging.getLogger("pw_midi_volume")
-
     try:
-        run_daemon(args.config, poll_interval=args.poll_interval)
-    except KeyboardInterrupt:
-        return 0
-    except (ConfigError, MidiUnavailable, PipeWireError) as exc:
-        log.error("%s", exc)
+        from .gui import main as gui_main
+    except ImportError as exc:
+        logging.getLogger("pw_midi_volume").error(
+            "the GUI requires PySide6: %s. Install with `pip install '.[gui]'`.",
+            exc,
+        )
         return 1
-    return 0
+
+    gui_args = ["--config", str(args.config), "--log-level", args.log_level]
+    if args.minimized:
+        gui_args.append("--minimized")
+    return gui_main(gui_args)
 
 
 if __name__ == "__main__":  # pragma: no cover
