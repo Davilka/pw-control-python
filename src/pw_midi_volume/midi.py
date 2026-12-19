@@ -24,6 +24,7 @@ _INTERNAL_PORT_PREFIXES = (
     "pw-midi-volume:",
     "pw-midi-volume-probe:",
 )
+_PORT_ID_RE = re.compile(r"^(?P<name>.*?)\s+(?P<client>\d+):(?P<port>\d+)$")
 
 
 def filter_input_ports(ports: Sequence[str]) -> list[str]:
@@ -45,10 +46,20 @@ def midi_port_details(port_name: str) -> tuple[str, str | None]:
     ``("SMC-Mixer:SMC-Mixer Bluetooth", "130:0")``.
     """
 
-    match = re.match(r"^(?P<name>.*?)\s+(?P<client>\d+):(?P<port>\d+)$", port_name)
+    match = _PORT_ID_RE.match(port_name)
     if match:
         return match.group("name"), f"{match.group('client')}:{match.group('port')}"
     return port_name, None
+
+
+def _port_identity(port_name: str) -> str:
+    """Stable identity that ignores a changing ALSA client id."""
+
+    match = _PORT_ID_RE.match(port_name)
+    if not match:
+        return port_name.strip().casefold()
+    name = match.group("name").strip().casefold()
+    return f"{name}#{match.group('port')}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,11 +137,21 @@ def describe_midi_message(message: Sequence[int]) -> str:
 
 
 def port_matches(port_filter: str | None, port_name: str) -> bool:
-    """Match the configured input filter against a MIDI port name."""
+    """Match a configured input filter against a MIDI port name.
+
+    ALSA client ids change when a device is reconnected, while the interface
+    name and port index remain stable. Therefore a stored port such as
+    ``SMC-Mixer:SMC-Mixer Bluetooth 128:0`` still matches the reconnected
+    ``SMC-Mixer:SMC-Mixer Bluetooth 131:0``.
+    """
 
     if not port_filter:
         return True
-    return port_filter.casefold() in port_name.casefold()
+    configured = port_filter.strip().casefold()
+    actual = port_name.strip().casefold()
+    if configured in actual:
+        return True
+    return _port_identity(port_filter) == _port_identity(port_name)
 
 
 def _import_rtmidi() -> Any:
@@ -143,6 +164,39 @@ def _import_rtmidi() -> Any:
             "your platform has no binary wheel)."
         ) from exc
     return rtmidi
+
+
+def _release_midi(midi: Any) -> None:
+    """Close an RTMidi port and explicitly delete its backend client.
+
+    python-rtmidi keeps the ALSA sequencer client (and its internal pipe)
+    open until ``delete()`` is called. Dropping the Python reference is not
+    enough, so every ``MidiIn`` created by the application must be released
+    through this helper.
+    """
+
+    if midi is None:
+        return
+    try:
+        deleted = getattr(midi, "is_deleted", False)
+        if callable(deleted):
+            deleted = deleted()
+        if deleted:
+            return
+    except Exception:
+        pass
+
+    delete = getattr(midi, "delete", None)
+    if callable(delete):
+        try:
+            delete()
+            return
+        except Exception as exc:
+            LOG.debug("error while deleting MIDI client: %s", exc)
+    try:
+        midi.close_port()
+    except Exception as exc:
+        LOG.debug("error while closing MIDI port: %s", exc)
 
 
 def list_input_ports() -> list[str]:
@@ -158,7 +212,7 @@ def list_input_ports() -> list[str]:
     except Exception as exc:  # rtmidi raises backend-specific exception types
         raise MidiUnavailable(f"cannot enumerate MIDI inputs: {exc}") from exc
     finally:
-        probe = None
+        _release_midi(probe)
 
 
 def parse_cc(message: Sequence[int]) -> tuple[int, int, int] | None:
@@ -224,7 +278,12 @@ class MidiInputManager:
                 raise MidiUnavailable(
                     f"cannot initialise the MIDI backend: {exc}"
                 ) from exc
-            self.scan()
+            try:
+                self.scan()
+            except Exception:
+                self._release_probe()
+                self._rtmidi = None
+                raise
 
     @staticmethod
     def _desired_ports(ports: Sequence[str]) -> dict[tuple[str, int], int]:
@@ -238,9 +297,14 @@ class MidiInputManager:
 
     def _close_port(self, entry: _OpenPort) -> None:
         try:
-            entry.midi.close_port()
+            _release_midi(entry.midi)
         except Exception as exc:
             LOG.debug("error while closing MIDI port %s: %s", entry.name, exc)
+
+    def _release_probe(self) -> None:
+        probe, self._probe = self._probe, None
+        if probe is not None:
+            _release_midi(probe)
 
     def scan(self) -> None:
         """Discover new inputs and drop disconnected ones."""
@@ -289,7 +353,7 @@ class MidiInputManager:
                 except Exception as exc:
                     if midi is not None:
                         try:
-                            midi.close_port()
+                            _release_midi(midi)
                         except Exception as close_exc:
                             LOG.debug(
                                 "cannot close failed MIDI input %s: %s",
@@ -329,7 +393,7 @@ class MidiInputManager:
             for entry in self._opened.values():
                 self._close_port(entry)
             self._opened.clear()
-            self._probe = None
+            self._release_probe()
             self._rtmidi = None
 
     @property

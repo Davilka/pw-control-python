@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pw_midi_volume.config import (
@@ -19,8 +20,10 @@ from pw_midi_volume.config import (
 )
 from pw_midi_volume.engine import BindingDispatcher, SinkWorker
 from pw_midi_volume.midi import (
+    MidiInputManager,
     describe_midi_message,
     filter_input_ports,
+    list_input_ports,
     midi_port_details,
     parse_cc,
     port_matches,
@@ -391,6 +394,18 @@ class MidiParserTests(unittest.TestCase):
         self.assertTrue(port_matches("launch", "Launch Control MIDI 1"))
         self.assertFalse(port_matches("launch", "Other"))
 
+    def test_port_matches_after_alsa_client_reconnect(self) -> None:
+        configured = "SMC-Mixer:SMC-Mixer Bluetooth 128:0"
+        reconnected = "SMC-Mixer:SMC-Mixer Bluetooth 131:0"
+        self.assertTrue(port_matches(configured, reconnected))
+        self.assertTrue(port_matches("SMC-Mixer", reconnected))
+        self.assertFalse(
+            port_matches(
+                "SINCO:SINCO SMC-Mixer-Private 16:0",
+                "SINCO:SINCO SMC-Mixer-Master 16:1",
+            )
+        )
+
     def test_filter_own_midi_clients(self) -> None:
         ports = [
             "Midi Through:Midi Through Port-0 14:0",
@@ -444,6 +459,116 @@ class MidiParserTests(unittest.TestCase):
             describe_midi_message([0x80, 60]),
             "Raw MIDI: 80 3C",
         )
+
+
+class FakeMidiIn:
+    ports: list[str] = []
+    created: list[FakeMidiIn] = []
+    fail_open = False
+
+    def __init__(self, name: str = "") -> None:
+        self.name = name
+        self.is_deleted = False
+        self.close_count = 0
+        self.ops: list[str] = []
+        self.callback = None
+        FakeMidiIn.created.append(self)
+
+    def get_ports(self) -> list[str]:
+        return list(FakeMidiIn.ports)
+
+    def ignore_types(self, **_kwargs: object) -> None:
+        pass
+
+    def set_callback(self, callback: object) -> None:
+        self.callback = callback
+
+    def open_port(self, index: int, name: str = "") -> None:
+        if FakeMidiIn.fail_open:
+            raise RuntimeError("open failed")
+        self.index = index
+        self.port_name = name
+        self.ops.append("open")
+
+    def close_port(self) -> None:
+        self.close_count += 1
+        self.ops.append("close")
+
+    def delete(self) -> None:
+        self.is_deleted = True
+        self.ops.append("delete")
+
+
+class MidiLifecycleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        FakeMidiIn.created = []
+        FakeMidiIn.ports = ["Controller MIDI 20:0"]
+        FakeMidiIn.fail_open = False
+        self.rtmidi = SimpleNamespace(MidiIn=FakeMidiIn)
+
+    def test_list_input_ports_deletes_probe(self) -> None:
+        FakeMidiIn.ports.append("pw-midi-volume-probe:pw-midi-volume-probe 136:0")
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=self.rtmidi):
+            ports = list_input_ports()
+
+        self.assertEqual(ports, ["Controller MIDI 20:0"])
+        self.assertEqual(len(FakeMidiIn.created), 1)
+        self.assertTrue(FakeMidiIn.created[0].is_deleted)
+        self.assertIn("delete", FakeMidiIn.created[0].ops)
+
+    def test_list_input_ports_deletes_probe_on_error(self) -> None:
+        class BrokenMidiIn(FakeMidiIn):
+            def get_ports(self) -> list[str]:
+                raise RuntimeError("enumeration failed")
+
+        rtmidi = SimpleNamespace(MidiIn=BrokenMidiIn)
+        with (
+            patch("pw_midi_volume.midi._import_rtmidi", return_value=rtmidi),
+            self.assertRaises(Exception),
+        ):
+            list_input_ports()
+
+        self.assertEqual(len(BrokenMidiIn.created), 1)
+        self.assertTrue(BrokenMidiIn.created[0].is_deleted)
+
+    def test_manager_releases_probe_and_ports(self) -> None:
+        FakeMidiIn.ports = [
+            "Controller MIDI 20:0",
+            "Other Controller 21:0",
+            "pw-midi-volume-probe:pw-midi-volume-probe 136:0",
+        ]
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=self.rtmidi):
+            manager = MidiInputManager(
+                on_message=lambda _port, _message: None,
+                port_filter="Controller MIDI",
+            )
+            manager.start()
+            self.assertEqual(manager.open_port_names, ["Controller MIDI 20:0"])
+            self.assertEqual(len(FakeMidiIn.created), 2)
+
+            manager.close()
+
+        self.assertTrue(all(midi.is_deleted for midi in FakeMidiIn.created))
+
+    def test_scan_releases_disconnected_and_failed_ports(self) -> None:
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=self.rtmidi):
+            manager = MidiInputManager(on_message=lambda _port, _message: None)
+            manager.start()
+            probe, old_port = FakeMidiIn.created
+            self.assertFalse(probe.is_deleted)
+            self.assertEqual(len(FakeMidiIn.created), 2)
+
+            FakeMidiIn.ports = ["Controller MIDI 22:0"]
+            FakeMidiIn.fail_open = True
+            manager.scan()
+
+            self.assertTrue(old_port.is_deleted)
+            failed = FakeMidiIn.created[-1]
+            self.assertTrue(failed.is_deleted)
+
+            manager.close()
+
+        self.assertTrue(probe.is_deleted)
 
 
 if __name__ == "__main__":

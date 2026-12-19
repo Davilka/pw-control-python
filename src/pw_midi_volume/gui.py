@@ -241,6 +241,19 @@ def _combo_index_for_data(combo: QComboBox, value: Any) -> int:
     return -1
 
 
+def _midi_combo_index(combo: QComboBox, port: str | None) -> int:
+    if not port:
+        return _combo_index_for_data(combo, None)
+    exact = _combo_index_for_data(combo, port)
+    if exact >= 0:
+        return exact
+    for index in range(combo.count()):
+        data = combo.itemData(index)
+        if isinstance(data, str) and port_matches(port, data):
+            return index
+    return -1
+
+
 class MainWindow(QMainWindow):
     """Edit MIDI CC -> sink bindings and watch the tray lifecycle."""
 
@@ -1186,12 +1199,12 @@ class MainWindow(QMainWindow):
             self._midi_combo.addItem(self._t("midi.all_inputs"), None)
             for port in ports:
                 self._midi_combo.addItem(port, port)
-            if current and current not in ports:
+            index = _midi_combo_index(self._midi_combo, current)
+            if index < 0 and current:
                 self._midi_combo.addItem(
                     self._t("common.not_found", name=current), current
                 )
-
-            index = _combo_index_for_data(self._midi_combo, current)
+                index = self._midi_combo.count() - 1
             self._midi_combo.setCurrentIndex(max(index, 0))
         finally:
             self._midi_combo.blockSignals(False)
@@ -1207,7 +1220,7 @@ class MainWindow(QMainWindow):
             self._start_midi_monitor()
 
     def _set_midi_filter(self, port: str | None) -> None:
-        index = _combo_index_for_data(self._midi_combo, port)
+        index = _midi_combo_index(self._midi_combo, port)
         if index < 0 and port:
             self._midi_combo.addItem(self._t("common.not_found", name=port), port)
             index = self._midi_combo.count() - 1

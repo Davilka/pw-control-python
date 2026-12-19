@@ -223,6 +223,11 @@ Fields:
 | `media.player` | `null` = choose the active MPRIS player automatically; otherwise a substring of its D-Bus name. |
 | `media.seek_seconds` | Seek step for `media_rewind` / `media_fast_forward`, from 1 to 600 seconds. |
 
+ALSA client ids (the `130:0` suffix in a port name) can change when a MIDI
+device reconnects. The application also matches a configured port by interface
+name and port index, so an old id remains usable. The window title shows the
+currently matched id.
+
 If `action` is omitted (for example in an older configuration), `volume` is
 used.
 
@@ -700,6 +705,11 @@ bindings:
 | `midi.port` | `null` — все входы; иначе подстрока имени MIDI-порта. |
 | `media.player` | `null` — автоматически выбирать активный MPRIS-плеер; иначе подстрока D-Bus имени. |
 | `media.seek_seconds` | Шаг перемотки для `media_rewind` / `media_fast_forward`, от 1 до 600 секунд. |
+
+ALSA client id (суффикс вида `130:0` в имени порта) может измениться после
+переподключения MIDI-устройства. Приложение дополнительно сопоставляет
+настроенный порт по имени интерфейса и индексу порта, поэтому старый id
+продолжает работать. В заголовке окна показывается фактически найденный id.
 
 Если поле `action` отсутствует (например, в конфиге старой версии), используется
 `volume`.
