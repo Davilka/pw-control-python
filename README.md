@@ -145,7 +145,9 @@ Example:
 version: 1
 
 midi:
-  # null = all MIDI inputs; otherwise a case-insensitive substring of the port name.
+  # null = all ALSA MIDI inputs. To choose a transport explicitly, use a
+  # prefixed port name from the GUI, for example "ALSA: Launch Control 20:0"
+  # or "PipeWire: Launch Control:out".
   port: null
 
 media:
@@ -219,9 +221,14 @@ Fields:
 | `channel` | MIDI channel in the config: 0–15. The GUI displays channels as 1–16. `null` = any. |
 | `min_percent` / `max_percent` | Volume range for `action: volume`, mapped from CC 0 and 127. |
 | `enabled` | Enables or temporarily disables a binding. |
-| `midi.port` | `null` = all inputs; otherwise a substring of the MIDI port name. |
+| `midi.port` | `null` = all ALSA inputs; otherwise a substring of the MIDI port name, optionally prefixed with `ALSA:` or `PipeWire:`. |
 | `media.player` | `null` = choose the active MPRIS player automatically; otherwise a substring of its D-Bus name. |
 | `media.seek_seconds` | Seek step for `media_rewind` / `media_fast_forward`, from 1 to 600 seconds. |
+
+The MIDI input list shows the same controller through both transports with
+`ALSA:` and `PipeWire:` prefixes. Selecting one entry opens only that transport
+and closes the other, preventing duplicate links and duplicate MIDI messages.
+Unprefixed legacy port filters keep selecting ALSA.
 
 ALSA client ids (the `130:0` suffix in a port name) can change when a MIDI
 device reconnects. The application also matches a configured port by interface
@@ -628,8 +635,9 @@ GUI — это и есть рабочее приложение: пока оно 
 version: 1
 
 midi:
-  # null — все MIDI-входы.
-  # Иначе подстрока имени порта без учёта регистра, например "Launch Control".
+  # null — все ALSA MIDI-входы. Для явного выбора транспорта используйте
+  # имя порта с префиксом из GUI, например "ALSA: Launch Control 20:0"
+  # или "PipeWire: Launch Control:out".
   port: null
 
 media:
@@ -702,9 +710,15 @@ bindings:
 | `channel` | MIDI-канал в конфиге: 0–15. В GUI каналы показаны как 1–16. `null` — любой. |
 | `min_percent` / `max_percent` | Диапазон громкости для `action: volume`, соответствующий значениям CC 0 и 127. |
 | `enabled` | Включает или временно отключает привязку. |
-| `midi.port` | `null` — все входы; иначе подстрока имени MIDI-порта. |
+| `midi.port` | `null` — все ALSA-входы; иначе подстрока имени MIDI-порта с необязательным префиксом `ALSA:` или `PipeWire:`. |
 | `media.player` | `null` — автоматически выбирать активный MPRIS-плеер; иначе подстрока D-Bus имени. |
 | `media.seek_seconds` | Шаг перемотки для `media_rewind` / `media_fast_forward`, от 1 до 600 секунд. |
+
+В списке MIDI-входов один и тот же контроллер показывается через оба
+транспорта с префиксами `ALSA:` и `PipeWire:`. Выбор одного транспорта
+открывает только его и закрывает второй, чтобы не создавать двойные линки и
+дублирование MIDI-сообщений. Старые фильтры без префикса продолжают выбирать
+ALSA.
 
 ALSA client id (суффикс вида `130:0` в имени порта) может измениться после
 переподключения MIDI-устройства. Приложение дополнительно сопоставляет

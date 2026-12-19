@@ -406,6 +406,18 @@ class MidiParserTests(unittest.TestCase):
             )
         )
 
+    def test_port_matches_transport_prefix(self) -> None:
+        alsa = "ALSA: SMC-Mixer:SMC-Mixer Bluetooth 133:0"
+        pipewire = "PipeWire: SMC-Mixer:out"
+        self.assertTrue(port_matches(alsa, alsa))
+        self.assertTrue(port_matches("PipeWire: SMC-Mixer", pipewire))
+        self.assertTrue(port_matches("alsa: SMC-Mixer", alsa))
+        self.assertTrue(port_matches("SMC-Mixer", alsa))
+        self.assertFalse(port_matches("ALSA: SMC-Mixer", pipewire))
+        self.assertFalse(port_matches("PipeWire: SMC-Mixer", alsa))
+        # Legacy unprefixed filters stay on ALSA and do not select both.
+        self.assertFalse(port_matches("SMC-Mixer", pipewire))
+
     def test_filter_own_midi_clients(self) -> None:
         ports = [
             "Midi Through:Midi Through Port-0 14:0",
@@ -430,6 +442,14 @@ class MidiParserTests(unittest.TestCase):
         self.assertEqual(
             midi_port_details("Midi Through:Midi Through Port-0 14:0"),
             ("Midi Through:Midi Through Port-0", "14:0"),
+        )
+        self.assertEqual(
+            midi_port_details("ALSA: SMC-Mixer:SMC-Mixer Bluetooth 130:0"),
+            ("ALSA: SMC-Mixer:SMC-Mixer Bluetooth", "130:0"),
+        )
+        self.assertEqual(
+            midi_port_details("PipeWire: SMC-Mixer:out"),
+            ("PipeWire: SMC-Mixer:out", None),
         )
         self.assertEqual(midi_port_details("Virtual Port"), ("Virtual Port", None))
 
@@ -463,10 +483,14 @@ class MidiParserTests(unittest.TestCase):
 
 class FakeMidiIn:
     ports: list[str] = []
+    ports_by_api: dict[int, list[str]] = {}
     created: list[FakeMidiIn] = []
     fail_open = False
+    API_LINUX_ALSA = 2
+    API_UNIX_JACK = 3
 
-    def __init__(self, name: str = "") -> None:
+    def __init__(self, rtapi: int | None = None, name: str = "") -> None:
+        self.api = rtapi
         self.name = name
         self.is_deleted = False
         self.close_count = 0
@@ -475,6 +499,8 @@ class FakeMidiIn:
         FakeMidiIn.created.append(self)
 
     def get_ports(self) -> list[str]:
+        if self.api is not None and FakeMidiIn.ports_by_api:
+            return list(FakeMidiIn.ports_by_api.get(self.api, []))
         return list(FakeMidiIn.ports)
 
     def ignore_types(self, **_kwargs: object) -> None:
@@ -503,6 +529,7 @@ class MidiLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         FakeMidiIn.created = []
         FakeMidiIn.ports = ["Controller MIDI 20:0"]
+        FakeMidiIn.ports_by_api = {}
         FakeMidiIn.fail_open = False
         self.rtmidi = SimpleNamespace(MidiIn=FakeMidiIn)
 
@@ -511,10 +538,94 @@ class MidiLifecycleTests(unittest.TestCase):
         with patch("pw_midi_volume.midi._import_rtmidi", return_value=self.rtmidi):
             ports = list_input_ports()
 
-        self.assertEqual(ports, ["Controller MIDI 20:0"])
+        self.assertEqual(ports, ["ALSA: Controller MIDI 20:0"])
         self.assertEqual(len(FakeMidiIn.created), 1)
         self.assertTrue(FakeMidiIn.created[0].is_deleted)
         self.assertIn("delete", FakeMidiIn.created[0].ops)
+
+    def test_list_input_ports_includes_both_transports(self) -> None:
+        FakeMidiIn.ports_by_api = {
+            FakeMidiIn.API_LINUX_ALSA: [
+                "Midi Through:Midi Through Port-0 14:0",
+                "SMC-Mixer:SMC-Mixer Bluetooth 133:0",
+                "pw-midi-volume-probe:pw-midi-volume-probe 136:0",
+            ],
+            FakeMidiIn.API_UNIX_JACK: [
+                "Midi-Bridge:Midi Through: Port-0 (capture)",
+                "Midi-Bridge:SMC-Mixer: Bluetooth (capture)",
+                "Midi-Bridge:pw-midi-volume: (capture)",
+                "BLE MIDI 1:out",
+                "SMC-Mixer:out",
+            ],
+        }
+        rtmidi = SimpleNamespace(
+            MidiIn=FakeMidiIn,
+            API_LINUX_ALSA=FakeMidiIn.API_LINUX_ALSA,
+            API_UNIX_JACK=FakeMidiIn.API_UNIX_JACK,
+        )
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=rtmidi):
+            ports = list_input_ports()
+
+        self.assertEqual(
+            ports,
+            [
+                "ALSA: Midi Through:Midi Through Port-0 14:0",
+                "ALSA: SMC-Mixer:SMC-Mixer Bluetooth 133:0",
+                "PipeWire: Midi-Bridge:Midi Through: Port-0 (capture)",
+                "PipeWire: BLE MIDI 1:out",
+                "PipeWire: SMC-Mixer:out",
+            ],
+        )
+        self.assertEqual(len(FakeMidiIn.created), 2)
+        self.assertTrue(all(midi.is_deleted for midi in FakeMidiIn.created))
+        self.assertEqual({midi.api for midi in FakeMidiIn.created}, {2, 3})
+
+    def test_manager_opens_only_selected_transport(self) -> None:
+        FakeMidiIn.ports_by_api = {
+            FakeMidiIn.API_LINUX_ALSA: ["SMC-Mixer:SMC-Mixer Bluetooth 133:0"],
+            FakeMidiIn.API_UNIX_JACK: [
+                "Midi-Bridge:SMC-Mixer: Bluetooth (capture)",
+                "BLE MIDI 1:out",
+                "SMC-Mixer:out",
+            ],
+        }
+        rtmidi = SimpleNamespace(
+            MidiIn=FakeMidiIn,
+            API_LINUX_ALSA=FakeMidiIn.API_LINUX_ALSA,
+            API_UNIX_JACK=FakeMidiIn.API_UNIX_JACK,
+        )
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=rtmidi):
+            manager = MidiInputManager(
+                on_message=lambda _port, _message: None,
+                port_filter="PipeWire: SMC-Mixer:out",
+            )
+            manager.start()
+            self.assertEqual(manager.open_port_names, ["PipeWire: SMC-Mixer:out"])
+            self.assertEqual({midi.api for midi in FakeMidiIn.created}, {3})
+            self.assertEqual(len(FakeMidiIn.created), 2)
+            manager.close()
+
+        self.assertTrue(all(midi.is_deleted for midi in FakeMidiIn.created))
+
+    def test_manager_all_inputs_do_not_open_both_transports(self) -> None:
+        FakeMidiIn.ports_by_api = {
+            FakeMidiIn.API_LINUX_ALSA: ["SMC-Mixer:SMC-Mixer Bluetooth 133:0"],
+            FakeMidiIn.API_UNIX_JACK: ["SMC-Mixer:out"],
+        }
+        rtmidi = SimpleNamespace(
+            MidiIn=FakeMidiIn,
+            API_LINUX_ALSA=FakeMidiIn.API_LINUX_ALSA,
+            API_UNIX_JACK=FakeMidiIn.API_UNIX_JACK,
+        )
+        with patch("pw_midi_volume.midi._import_rtmidi", return_value=rtmidi):
+            manager = MidiInputManager(on_message=lambda _port, _message: None)
+            manager.start()
+            self.assertEqual(
+                manager.open_port_names,
+                ["ALSA: SMC-Mixer:SMC-Mixer Bluetooth 133:0"],
+            )
+            self.assertEqual({midi.api for midi in FakeMidiIn.created}, {2})
+            manager.close()
 
     def test_list_input_ports_deletes_probe_on_error(self) -> None:
         class BrokenMidiIn(FakeMidiIn):
@@ -543,7 +654,7 @@ class MidiLifecycleTests(unittest.TestCase):
                 port_filter="Controller MIDI",
             )
             manager.start()
-            self.assertEqual(manager.open_port_names, ["Controller MIDI 20:0"])
+            self.assertEqual(manager.open_port_names, ["ALSA: Controller MIDI 20:0"])
             self.assertEqual(len(FakeMidiIn.created), 2)
 
             manager.close()

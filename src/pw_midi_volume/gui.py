@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import logging
 import sys
+from dataclasses import replace
 from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
@@ -887,6 +888,7 @@ class MainWindow(QMainWindow):
                 )
                 return False
 
+        previous_port = self._engine_config.midi.port
         self._config = config
         self._engine_config = config
         self._config_digest = self._config_digest_from_disk()
@@ -901,6 +903,8 @@ class MainWindow(QMainWindow):
         finally:
             self._suspend_dirty = False
 
+        if not initial and previous_port != config.midi.port:
+            self._start_midi_monitor()
         self._dirty = False
         self._update_title()
         self.statusBar().showMessage(
@@ -1239,7 +1243,16 @@ class MainWindow(QMainWindow):
         if self._learn_row is not None:
             self._cancel_learn()
         port = self._midi_combo.currentData()
-        source = port if isinstance(port, str) and port else self._t("midi.source_all")
+        if not isinstance(port, str) or not port:
+            port = None
+        self._engine_config = replace(
+            self._engine_config,
+            midi=MidiConfig(port=port),
+        )
+        # Recreate the input manager so ports from the previously selected
+        # transport are closed before the new transport is opened.
+        self._start_midi_monitor()
+        source = port if port else self._t("midi.source_all")
         self.statusBar().showMessage(self._t("status.midi_input", source=source), 3000)
 
     # -------------------------------------------------------- MIDI monitor

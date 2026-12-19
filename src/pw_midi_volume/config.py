@@ -105,8 +105,9 @@ DEFAULT_CONFIG_TEXT = """\
 
 version: 1
 midi:
-  # null = listen to every MIDI input, or a case-insensitive part of a port
-  # name, for example "Launch Control".
+  # null = listen to every ALSA MIDI input. To choose a transport explicitly,
+  # use a prefixed port name shown in the GUI, for example
+  # "ALSA: Launch Control MIDI 1 20:0" or "PipeWire: Launch Control:out".
   port: null
 
 media:
