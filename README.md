@@ -21,6 +21,10 @@ automatically (poll interval 0.5 s). Saving from the GUI applies the new
 configuration immediately. If the file temporarily contains an error, the last
 valid configuration remains active.
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="pw-midi-volume settings window" width="900">
+</p>
+
 ### Features
 
 * Single application: no daemon and no systemd service are required.
@@ -511,6 +515,10 @@ tests/            unit tests
 Приложение одно — GUI на PySide6. Оно слушает MIDI CC, меняет громкость и mute sink через `wpctl`, управляет MPRIS-плеерами, содержит окно настроек и значок в системном трее. Приложение должно быть запущено, чтобы управлять громкостью; закрытие окна в трей оставляет его работающим.
 
 Приложение автоматически перечитывает YAML при внешнем изменении (интервал проверки — 0,5 секунды). Сохранение из GUI применяет новую конфигурацию сразу. Если в файле временно оказалась ошибка, продолжает работать с последней корректной конфигурацией.
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Окно настроек pw-midi-volume" width="900">
+</p>
 
 ### Возможности
 
